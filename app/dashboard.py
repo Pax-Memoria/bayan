@@ -84,6 +84,7 @@ FLASH_KIND = {"reindex": "ok", "busy": "warn", "saved": "ok", "blocked": "ok",
               "unblocked": "ok", "rated": "ok", "fix_saved": "ok", "fix_novec": "warn",
               "fix_deleted": "ok", "opp_saved": "ok", "opp_deleted": "ok", "opp_sent": "ok",
               "member_saved": "ok", "member_deleted": "ok", "key_saved": "ok",
+              "key_saved_untested": "warn",
               "key_cleared": "ok", "role_saved": "ok", "src_added": "ok",
               "src_added_novec": "warn", "src_deleted": "ok", "src_synced": "ok",
               "src_same": "warn"}
@@ -1592,7 +1593,8 @@ async def settings(request: Request, msg: str = "", error: str = ""):
     T = tr(lang)
     thr = brain.threshold()
     paused = brain.paused()
-    err = {"threshold": "err_threshold", "limit": "err_limit", "key": "err_key"}.get(error)
+    err = {"threshold": "err_threshold", "limit": "err_limit", "key": "err_key",
+           "key_rejected": "err_key_rejected", "key_workspace": "err_key_workspace"}.get(error)
     err_html = f'<div class="alert bad">{T(err)}</div>' if err else ""
     fixed = [
         (T("f_answer_model"), config.ANSWER_MODEL),
@@ -1985,10 +1987,15 @@ async def key_set(request: Request):
     name = (form.get("name") or "").strip()
     value = (form.get("value") or "").strip()
     try:
-        keys.set_key(name, value, who(request))
+        # التجربة طلب شبكي، فتجري في خيط كي لا توقف بقية الطلبات
+        # The test is a network request, so it runs in a thread and does not
+        # hold up the other requests
+        tested = await asyncio.to_thread(keys.set_key, name, value, who(request))
     except ValueError:
         return _back("/admin/settings", error="key")
-    return _back("/admin/settings", msg="key_saved")
+    except keys.KeyRefused as exc:
+        return _back("/admin/settings", error=f"key_{exc.reason}")
+    return _back("/admin/settings", msg="key_saved" if tested else "key_saved_untested")
 
 
 @router.post("/admin/keys/clear")

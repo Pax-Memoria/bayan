@@ -22,11 +22,17 @@ Keys whose change needs a restart are not here (the Telegram token registers
 the webhook at startup, and the Meta app secret verifies signatures): they
 stay in .env.
 """
+import logging
 import os
 import re
 import time
 
+from anthropic import (APIError, Anthropic, AuthenticationError, BadRequestError,
+                       PermissionDeniedError)
+
 from . import brain, config, store
+
+log = logging.getLogger("keys")
 
 # المفاتيح المتاحة من اللوحة: (العربية، الإنجليزية)، وما يُعاد ضبطه بعد التغيير
 # The keys available from the dashboard: (Arabic, English), and what is reset
@@ -53,6 +59,7 @@ KEYS: dict[str, dict] = {
                                        "Google client secret (dashboard sign-in)")},
 }
 MAX_LEN = 1024
+TEST_TIMEOUT = 10  # ثوانٍ / seconds
 _VALID = re.compile(r"^[\x21-\x7e]{8,%d}$" % MAX_LEN)
 
 # قيم .env كما قرأها config عند الإقلاع، ليعود إليها المفتاح حين يُمسح من اللوحة
@@ -85,12 +92,51 @@ def apply_saved() -> int:
     return n
 
 
-def set_key(name: str, value: str, by: str) -> None:
+class KeyRefused(Exception):
+    """المزوّد لا يقبل المفتاح. reason: rejected أو workspace.
+    The provider does not accept the key. reason: rejected or workspace."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
+def try_key(name: str, value: str) -> bool:
+    """يجرّب مفتاح نموذج الإجابة بطلب قائمة النماذج، فلا يولّد نصاً. True إن قُبل
+    أو كان لخدمة لا تُجرَّب، وFalse إن تعذّرت التجربة، وKeyRefused إن رُفض.
+
+    Test the answer model's key by asking for the list of models, which
+    generates no text. True if it is accepted or belongs to a service that is
+    not tested, False if the test could not be made, KeyRefused if refused.
+    """
+    if name != "ANTHROPIC_API_KEY":
+        return True
+    try:
+        Anthropic(api_key=value, timeout=TEST_TIMEOUT, max_retries=0).models.list(limit=1)
+    except (AuthenticationError, PermissionDeniedError) as exc:
+        raise KeyRefused("rejected") from exc
+    except APIError as exc:
+        # مفتاح نطاقه المنظمة كلها يحتاج رأساً يسمّي مساحة العمل، وبيان لا يرسله
+        # A key scoped to the whole organization needs a header that names the
+        # workspace, and Bayan does not send one
+        if isinstance(exc, BadRequestError) and "workspace" in str(exc).lower():
+            raise KeyRefused("workspace") from exc
+        log.warning("تعذّرت تجربة المفتاح %s: %s", name, type(exc).__name__)
+        return False
+    return True
+
+
+def set_key(name: str, value: str, by: str) -> bool:
+    """يحفظ المفتاح بعد تجربته. False إن حُفظ وتعذّرت تجربته؛ والمرفوض لا يُحفظ.
+    Save the key after testing it. False if it was saved but could not be
+    tested; a refused key is not saved."""
     if name not in KEYS or not valid(value):
         raise ValueError(name)
+    tested = try_key(name, value)
     store.set_api_key(name, value, by)
     _apply(name, value)
     store.audit(by, "key_set", name)
+    return tested
 
 
 def clear_key(name: str, by: str) -> None:

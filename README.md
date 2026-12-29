@@ -266,7 +266,9 @@ an audit log.
   preview that shows how the bot replies with the current settings.
 - **Settings**: the threshold, the daily limit, the pause switch, the channel
   status, and **API keys** saved from the dashboard (taking precedence over
-  `.env`, applied at once, only the last four characters shown).
+  `.env`, applied at once, only the last four characters shown). The answer
+  model's key is tried before it is saved: a refused key is not saved, and the
+  page says why.
 - **Team** and **Blocked**.
 
 **Privacy**: the dashboard shows no audience identifiers; each user appears as
