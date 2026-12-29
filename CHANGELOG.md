@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+**API keys / مفاتيح API**
+- The answer model's key is tried before the dashboard saves it, with a request that generates no text. A refused key is not saved and the previous one keeps working; the page says whether the provider rejected it or it covers the whole organization instead of one workspace. If the provider cannot be reached, the key is saved with a warning.
+- يُجرَّب مفتاح نموذج الإجابة قبل أن تحفظه اللوحة، بطلب لا يولّد نصاً. المفتاح المرفوض لا يُحفظ ويبقى السابق عاملاً، وتذكر الصفحة هل رفضه المزوّد أم أن نطاقه المنظمة كلها لا مساحة عمل واحدة. وإن تعذّر الوصول إلى المزوّد يُحفظ المفتاح مع تنبيه.
+
 **Website chat follow-ups / متابعات الدردشة على الموقع**
 - The chat window opens in the language of the visitor's country (a local DB-IP Lite lookup, CC BY 4.0, refreshed monthly; nothing stored), and in the page's language otherwise. `GET /lang`, `GEO_LANG`, `GEO_DB`.
 - The bubble rises above a bar fixed to the bottom of the page, such as a cookie banner, instead of covering its buttons.

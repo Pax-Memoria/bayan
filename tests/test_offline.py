@@ -1932,6 +1932,27 @@ config.SAFETY_SOURCES = real_sources
 print("\n── مفاتيح API من اللوحة ──")
 from app import keys  # noqa: E402
 
+# يُعترض طلب تجربة المفتاح قبل أن يغادر الجهاز؛ status = 0 يعني أن المزوّد لا يُبلَغ
+# The request that tests a key is intercepted before it leaves the machine;
+# status = 0 means the provider cannot be reached
+key_reply = {"status": 200, "type": "", "message": ""}
+key_tests = []
+
+
+def fake_key_test(request):
+    key_tests.append(request)
+    if not key_reply["status"]:
+        raise httpx2.ConnectError("connection refused")
+    if key_reply["status"] == 200:
+        return httpx2.Response(200, json={"data": [], "has_more": False,
+                                          "first_id": None, "last_id": None})
+    return httpx2.Response(key_reply["status"], json={"type": "error", "error": {
+        "type": key_reply["type"], "message": key_reply["message"]}})
+
+
+keys.Anthropic = lambda **kw: anthropic.Anthropic(
+    http_client=anthropic.DefaultHttpxClient(transport=httpx2.MockTransport(fake_key_test)), **kw)
+
 old_key, old_client_obj = config.ANTHROPIC_API_KEY, brain._client
 client.get("/admin?lang=ar")
 r = client.post("/admin/keys/set", follow_redirects=False,
@@ -1939,6 +1960,51 @@ r = client.post("/admin/keys/set", follow_redirects=False,
 check("المدير يحفظ مفتاحاً فيعمل فوراً ويُعاد بناء العميل",
       "key_saved" in r.headers["location"] and config.ANTHROPIC_API_KEY == "sk-ant-test-1234567890abcd"
       and brain._client is None, r.headers.get("location"))
+check("المفتاح يُجرَّب قبل حفظه بطلب واحد لا يولّد نصاً",
+      [(q.method, q.url.path) for q in key_tests] == [("GET", "/v1/models")]
+      and "sk-ant-test-1234567890abcd" in (key_tests[0].headers.get("x-api-key", "")
+                                           + key_tests[0].headers.get("authorization", "")),
+      [(q.method, str(q.url)) for q in key_tests])
+
+
+def save_key(value, status, kind="", message=""):
+    """يحفظ مفتاحاً والمزوّد يردّ بهذه الحالة، ويعيد وجهة التحويل وما بقي محفوظاً.
+    Save a key while the provider answers with this status; returns where the
+    dashboard redirects and what is left stored."""
+    key_reply.update(status=status, type=kind, message=message)
+    before = len(store.audit_log(200))
+    r = client.post("/admin/keys/set", follow_redirects=False,
+                    data={"name": "ANTHROPIC_API_KEY", "value": value})
+    key_reply.update(status=200, type="", message="")
+    return r.headers["location"], store.api_keys()[0]["value"], len(store.audit_log(200)) - before
+
+
+brain._client = kept_client = object()
+for status, kind in ((401, "authentication_error"), (403, "permission_error")):
+    got = save_key("sk-ant-refused-000000", status, kind, "refused")
+    check(f"مفتاح يرفضه المزوّد ({status}) لا يُحفظ، ويبقى المفتاح السابق عاملاً",
+          got == ("/admin/settings?error=key_rejected", "sk-ant-test-1234567890abcd", 0)
+          and config.ANTHROPIC_API_KEY == "sk-ant-test-1234567890abcd"
+          and brain._client is kept_client, got)
+got = save_key("sk-ant-orgwide-000000", 400, "invalid_request_error",
+               "This API key is not scoped to a workspace, so this request must include the "
+               "anthropic-workspace-id header with the ID of the workspace to use.")
+check("مفتاح نطاقه المنظمة كلها لا يُحفظ، وسببه يُذكر وحده",
+      got == ("/admin/settings?error=key_workspace", "sk-ant-test-1234567890abcd", 0)
+      and config.ANTHROPIC_API_KEY == "sk-ant-test-1234567890abcd", got)
+for status in (0, 503, 429):
+    got = save_key(f"sk-ant-untested-{status:06d}", status, "api_error", "busy")
+    check(f"تعذّرت تجربة المفتاح ({status or 'لا اتصال'}): يُحفظ مع تنبيه",
+          got == ("/admin/settings?msg=key_saved_untested", f"sk-ant-untested-{status:06d}", 1)
+          and config.ANTHROPIC_API_KEY == f"sk-ant-untested-{status:06d}"
+          and brain._client is None, got)
+save_key("sk-ant-test-1234567890abcd", 200)
+for query, text in (("error=key_rejected", "رفض المزوّد هذا المفتاح"),
+                    ("error=key_workspace", "مساحة عمل واحدة"),
+                    ("msg=key_saved_untested", "تعذّر الوصول إلى المزوّد")):
+    check(f"صفحة الإعدادات تعرض رسالة {query}",
+          text in client.get(f"/admin/settings?{query}").text)
+key_tests.clear()
 page_text = client.get("/admin/settings").text
 check("اللوحة تعرض آخر أربعة أحرف فقط ومصدر المفتاح",
       "••••abcd" in page_text and "sk-ant-test" not in page_text and "من اللوحة" in page_text
@@ -1970,6 +2036,8 @@ r = client.post("/admin/keys/set", data={"name": "TELEGRAM_BOT_TOKEN", "value": 
                 follow_redirects=False)
 check("مفتاح ليس في القائمة (يحتاج إعادة تشغيل) يُرفض",
       "error=key" in r.headers["location"] and len(store.api_keys()) == 1)
+check("مفاتيح الخدمات الأخرى والمفاتيح غير الصالحة لا يُرسل بها طلب تجربة", key_tests == [],
+      [str(q.url) for q in key_tests])
 config.GOOGLE_CLIENT_ID, config.GOOGLE_CLIENT_SECRET = "cid", "sec"
 config.PUBLIC_URL = "http://bayan.test"
 dash.httpx.AsyncClient = lambda **kw: real_dash_async(transport=httpx.MockTransport(google_api), **kw)
@@ -1993,6 +2061,7 @@ check("المسح يعيد قيمة .env ويُسجَّل",
       "key_cleared" in r.headers["location"] and config.ANTHROPIC_API_KEY == keys.ENV_VALUES["ANTHROPIC_API_KEY"]
       and store.api_keys() == [] and any(a["action"] == "key_clear" for a in store.audit_log(5)))
 config.ANTHROPIC_API_KEY, brain._client = old_key, old_client_obj
+keys.Anthropic = anthropic.Anthropic
 
 # ── دور بيان من اللوحة، للمدير وحده / Bayan's role from the dashboard, admin only ──
 print("\n── دور بيان ──")
